@@ -15,13 +15,15 @@ function loadOcr(){
 }
 
 function screenshotDialog(team){
-  return `<h2>Import ${esc(team.name)} lineup</h2><form id="scan-lineup">
+  return `<h2>Import lineup screenshot</h2><form id="scan-lineup">
     <label>Screenshot<input type="file" accept="image/*" id="lineup-image" required></label>
-    <p class="muted">Crop to one team’s pitch, excluding headers and benches. The image is read on this device.</p>
+    <p class="muted">Choose the full Flashscore lineup screenshot. The image is read on this device.</p>
+    <label>Screenshot layout<select name="layout"><option value="both">Both teams on one pitch</option><option value="single">One team only</option></select></label>
+    <label id="screenshot-top-team">Team at top of screenshot<select name="topTeam">${teams().map((entry,index)=>`<option value="${index}">${esc(entry.name)}</option>`).join('')}</select></label>
     <canvas id="lineup-preview" hidden></canvas>
-    <div class="grid"><label>Crop top %<input name="cropTop" type="number" min="0" max="95" value="0" required></label>
-    <label>Crop bottom %<input name="cropBottom" type="number" min="5" max="100" value="100" required></label></div>
-    <label>This team attacks toward<select name="direction"><option value="up">Top of screenshot</option><option value="down">Bottom of screenshot</option></select></label>
+    <div id="screenshot-crop" hidden><p class="muted">Importing one team for ${esc(team.name)}.</p><div class="grid"><label>Crop top %<input name="cropTop" disabled type="number" min="0" max="95" value="0" required></label>
+    <label>Crop bottom %<input name="cropBottom" disabled type="number" min="5" max="100" value="100" required></label></div>
+    <label>This team attacks toward<select name="direction" disabled><option value="up">Top of screenshot</option><option value="down">Bottom of screenshot</option></select></label></div>
     <button type="submit">Read screenshot</button><p id="scan-status" role="status"></p></form>`;
 }
 
@@ -29,8 +31,8 @@ async function previewScreenshot(form){
   const file=form.querySelector('#lineup-image').files[0];
   if(!file)return;
   const canvas=form.querySelector('canvas');
-  const top=Number(form.elements.cropTop.value);
-  const bottom=Number(form.elements.cropBottom.value);
+  const bounds=()=>form.elements.layout.value==='both'?[0,100]:[Number(form.elements.cropTop.value),Number(form.elements.cropBottom.value)];
+  const [top,bottom]=bounds();
   const message=form.querySelector('#scan-status');
   if(top>=bottom){
     canvas.hidden=true;
@@ -44,7 +46,7 @@ async function previewScreenshot(form){
     picture.src=url;
     await picture.decode();
     if(file!==form.querySelector('#lineup-image').files[0]||
-      top!==Number(form.elements.cropTop.value)||bottom!==Number(form.elements.cropBottom.value))return;
+      top!==bounds()[0]||bottom!==bounds()[1])return;
     const scale=Math.min(1800/picture.width,2400/picture.height,2);
     canvas.width=Math.round(picture.width*scale);
     canvas.height=Math.max(1,Math.round(picture.height*(bottom-top)*scale/100));
@@ -62,13 +64,14 @@ async function previewScreenshot(form){
   }
 }
 
-function readPitchLabels(blocks,direction){
+function pitchLabelRows(blocks){
   const words=arr(blocks).flatMap(block=>arr(block.paragraphs)).flatMap(paragraph=>arr(paragraph.lines)).flatMap(line=>arr(line.words))
     .filter(word=>word.text?.trim()&&word.bbox);
+  const formationHeader=words.find(word=>/^formation$/i.test(word.text.trim()));
   const heights=words.map(({bbox})=>bbox.y1-bbox.y0).sort((a,b)=>a-b);
   const height=heights[Math.floor(heights.length/2)]||12;
   const rows=[];
-  for(const word of words.sort((a,b)=>(a.bbox.y0+a.bbox.y1)-(b.bbox.y0+b.bbox.y1))){
+  for(const word of words.filter(word=>!formationHeader||word.bbox.y0>formationHeader.bbox.y1).sort((a,b)=>(a.bbox.y0+a.bbox.y1)-(b.bbox.y0+b.bbox.y1))){
     const y=(word.bbox.y0+word.bbox.y1)/2;
     const row=rows.at(-1);
     if(row&&y-row.y<height*0.85)row.words.push(word);
@@ -83,15 +86,26 @@ function readPitchLabels(blocks,direction){
       const token=word.text;
       const start=token.match(/^(\d{1,2})[.)-]?([\p{L}].*)?$/u);
       if(start&&Number(start[1])>0){
-        label={number:start[1],parts:start[2]?[start[2]]:[],right:word.bbox.x1};
+        label={number:start[1],parts:start[2]?[start[2]]:[],box:{...word.bbox},right:word.bbox.x1};
         players.push(label);
       }else if(label&&/\p{L}/u.test(token)&&word.bbox.x0-label.right<height*2.4){
         label.parts.push(token);
         label.right=word.bbox.x1;
+        label.box.x1=word.bbox.x1;
+        label.box.y0=Math.min(label.box.y0,word.bbox.y0);
+        label.box.y1=Math.max(label.box.y1,word.bbox.y1);
       }else label=null;
     }
-    return players.filter(player=>player.parts.length).map(player=>({name:player.parts.join(' '),number:player.number}));
-  }).filter(row=>row.length);
+    return {y:row.y,players:players.filter(player=>player.parts.join('').match(/\p{L}.*\p{L}/u))
+      .map(player=>({name:player.parts.join(' '),number:player.number,box:player.box}))};
+  }).filter(row=>row.players.length);
+  return pitchRows;
+}
+function readPitchLabels(blocks,direction){
+  return positionPitchRows(pitchLabelRows(blocks),direction);
+}
+function positionPitchRows(rows,direction){
+  const pitchRows=rows.map(row=>[...row.players]);
   if(direction==='down'){
     pitchRows.reverse();
     for(const row of pitchRows)row.reverse();
@@ -116,6 +130,50 @@ function readPitchLabels(blocks,direction){
   };
 }
 
+function splitPitch(rows){
+  let best;
+  for(let start=0;start<rows.length;start++){
+    if(rows[start].players.length!==1)continue;
+    for(let split=start+3;split<=Math.min(start+6,rows.length-3);split++){
+      for(let end=split+3;end<=Math.min(split+6,rows.length);end++){
+        if(rows[end-1].players.length!==1)continue;
+        const top=rows.slice(start,split),bottom=rows.slice(split,end);
+        const count=side=>side.reduce((total,row)=>total+row.players.length,0);
+        const topCount=count(top),bottomCount=count(bottom);
+        if(topCount<6||bottomCount<6||topCount>13||bottomCount>13)continue;
+        const gap=rows[split].y-rows[split-1].y;
+        const score=-(Math.abs(11-topCount)+Math.abs(11-bottomCount))*10+
+          Math.min(3,gap/Math.max(1,(rows[end-1].y-rows[start].y)/(end-start-1)));
+        if(!best||score>best.score)best={top,bottom,score};
+      }
+    }
+  }
+  return best;
+}
+async function resolveDuplicateNumbers(worker,canvas,scan){
+  const duplicate=scan.players.filter(player=>scan.players.some(other=>other!==player&&other.number===player.number));
+  if(!duplicate.length)return;
+  await worker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789'});
+  for(const player of duplicate){
+    const {x0,y0,y1}=player.box;
+    const height=y1-y0;
+    const left=Math.max(0,Math.floor(x0-height*0.65));
+    const top=Math.max(0,Math.floor(y0-height*0.2));
+    const width=Math.min(canvas.width-left,Math.ceil(height*1.9));
+    const cropHeight=Math.min(canvas.height-top,Math.ceil(height*1.4));
+    const digits=document.createElement('canvas');
+    digits.width=width*3+36;
+    digits.height=cropHeight*3+36;
+    const context=digits.getContext('2d');
+    context.fillStyle='#fff';
+    context.fillRect(0,0,digits.width,digits.height);
+    context.drawImage(canvas,left,top,width,cropHeight,18,18,width*3,cropHeight*3);
+    const {data}=await worker.recognize(digits);
+    const result=data.text.trim();
+    if(/^[1-9]\d?$/.test(result))player.number=result;
+  }
+}
+
 function screenshotPlayerFields(player,index){
   return `<fieldset class="scan-player">
     <legend><label><input type="checkbox" name="include" ${index<11||!player.name?'checked':''}> Player ${index+1}</label></legend>
@@ -124,18 +182,19 @@ function screenshotPlayerFields(player,index){
     <div class="grid"><label>Row<select name="unit"><option value="">Unspecified</option>${formationUnits.map(unit=>`<option ${unit===player.unit?'selected':''}>${unit}</option>`).join('')}</select></label>
     <label>Side<select name="flank"><option value="">Unspecified</option>${formationFlanks.map(flank=>`<option ${flank===player.flank?'selected':''}>${flank}</option>`).join('')}</select></label></div></fieldset>`;
 }
-function screenshotReview(scan){
-  return `<h2>Review screenshot lineup</h2><form id="review-lineup">
-    <p class="muted">Correct names and slots before saving. Switch off any unreadable or extra entries.</p>
-    <label>Formation<input name="formation" placeholder="3-4-2-1" value="${esc(scan.formation)}" maxlength="20"></label>
-    <div class="lineup-actions"><button type="submit">Save lineup</button><button type="button" class="secondary" data-action="close">Cancel</button></div>
+function screenshotReview(scans){
+  return `<h2>Review screenshot lineups</h2><form id="review-lineup">
+    <p class="muted">Check each team’s names, numbers and positions before saving.</p>
+    <div class="lineup-actions"><button type="submit">${scans.length===2?'Save both lineups':'Save lineup'}</button><button type="button" class="secondary" data-action="close">Cancel</button></div>
     <p id="review-status" role="status"></p>
-    <div id="scan-players">${scan.players.map(screenshotPlayerFields).join('')}</div>
-    <button type="button" class="secondary" id="add-scan-player">Add missed player</button></form>`;
+    ${scans.map(({index,scan})=>`<details class="scan-team" data-team="${index}" open><summary>${esc(teams()[index].name)} · ${scan.players.length} found</summary>
+      <label>Formation<input name="formation" placeholder="3-4-2-1" value="${esc(scan.formation)}" maxlength="20"></label>
+      <div class="scan-players">${scan.players.map(screenshotPlayerFields).join('')}</div>
+      <button type="button" class="secondary add-scan-player">Add missed player</button></details>`).join('')}</form>`;
 }
 document.addEventListener('click',event=>{
-  if(event.target.id!=='add-scan-player')return;
-  const list=$('#scan-players');
+  if(!event.target.matches('.add-scan-player'))return;
+  const list=event.target.closest('.scan-team').querySelector('.scan-players');
   list.insertAdjacentHTML('beforeend',screenshotPlayerFields({},list.children.length));
   list.lastElementChild.querySelector('[name="playerName"]').focus();
 });
@@ -143,10 +202,12 @@ document.addEventListener('click',event=>{
 async function scanScreenshot(form){
   const canvas=form.querySelector('canvas');
   const status=form.querySelector('#scan-status');
-  if(canvas.hidden){status.textContent='Choose a readable image and crop first.';return}
-  const button=form.querySelector('button');
-  button.disabled=true;
+  if(canvas.hidden){status.textContent='Choose a readable screenshot first.';return}
+  const controls=[...form.elements].filter(control=>!control.disabled);
+  for(const control of controls)control.disabled=true;
   const direction=form.elements.direction.value;
+  const both=form.elements.layout.value==='both';
+  const topTeam=Number(form.elements.topTeam.value);
   let worker;
   try{
     status.textContent='Loading text reader…';
@@ -161,52 +222,81 @@ async function scanScreenshot(form){
     await worker.setParameters({tessedit_pageseg_mode:'11'});
     const {data}=await worker.recognize(canvas,{}, {blocks:true});
     if(!form.isConnected||!$('#detail').open)return;
-    const scan=readPitchLabels(data.blocks,direction);
-    if(!scan.players.length){
-      status.textContent='No player labels found. Try a clearer crop with shirt numbers and names.';
-      return;
+    let scans;
+    if(both){
+      const split=splitPitch(pitchLabelRows(data.blocks));
+      if(!split){
+        status.textContent='Could not find both lineups. Check that the full pitch is visible, or choose One team only.';
+        return;
+      }
+      scans=[{index:topTeam,scan:positionPitchRows(split.top,'down')},{index:1-topTeam,scan:positionPitchRows(split.bottom,'up')}];
+    }else{
+      const scan=readPitchLabels(data.blocks,direction);
+      if(!scan.players.length){
+        status.textContent='No player labels found. Try a clearer image with shirt numbers and names.';
+        return;
+      }
+      scans=[{index:side,scan}];
     }
-    $('#detail').innerHTML=screenshotReview(scan);
+    for(const {scan} of scans)await resolveDuplicateNumbers(worker,canvas,scan);
+    if(!form.isConnected||!$('#detail').open)return;
+    $('#detail').innerHTML=screenshotReview(scans);
     $('#detail').scrollTop=0;
   }catch(error){
     status.textContent=error.message||'Could not read the screenshot.';
   }finally{
-    button.disabled=false;
+    for(const control of controls)control.disabled=false;
     if(worker)await worker.terminate().catch(()=>{});
   }
 }
 
-function saveScreenshotLineup(form){
-  const team=teams()[side];
-  const rows=[...form.querySelectorAll('.scan-player')].filter(row=>row.querySelector('[name=include]').checked);
-  const status=form.querySelector('#review-status');
-  if(!rows.length||rows.length>11){status.textContent='Select between 1 and 11 players.';return}
+function readReviewedTeam(section,team){
+  const rows=[...section.querySelectorAll('.scan-player')].filter(row=>row.querySelector('[name=include]').checked);
+  if(!rows.length||rows.length>11)throw Error('Select between 1 and 11 players.');
   const value=(row,name)=>row.querySelector(`[name="${name}"]`).value.trim();
   const players=[...arr(team.players)];
   const key=name=>String(name??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}]/gu,'');
   const lineup=[];
   for(const row of rows){
     const name=value(row,'playerName'),number=value(row,'number');
-    if(!key(name)){status.textContent='Enter a name for each selected player.';return}
+    if(!key(name))throw Error('Enter a name for each selected player.');
     let index=players.findIndex(player=>key(player.name)===key(name));
     if(index<0){
       const matches=players.flatMap((player,i)=>key(player.name).endsWith(key(name))&&String(player.number)===number?[i]:[]);
       if(matches.length===1)index=matches[0];
     }
     if(index<0)index=players.push({name,number:number||null,status:'Squad'})-1;
-    if(lineup.some(entry=>entry.index===index)){status.textContent='Each player can appear only once.';return}
+    if(lineup.some(entry=>entry.index===index))throw Error('Each player can appear only once.');
     lineup.push({index,unit:value(row,'unit'),flank:value(row,'flank')});
   }
-  team.players=players;
-  team.lineup=lineup;
-  team.lineupFormation=form.elements.formation.value.trim();
+  return {players,lineup,lineupFormation:section.querySelector('[name="formation"]').value.trim()};
+}
+function saveScreenshotLineup(form){
+  const changes=[];
+  for(const section of form.querySelectorAll('.scan-team')){
+    const team=teams()[Number(section.dataset.team)];
+    try{changes.push([team,readReviewedTeam(section,team)])}
+    catch(error){
+      form.querySelector('#review-status').textContent=team.name+' · '+error.message;
+      section.open=true;
+      return;
+    }
+  }
+  for(const [team,change] of changes)Object.assign(team,change);
   $('#detail').close();
   store(match);
 }
 
 document.addEventListener('change',event=>{
   const form=event.target.closest('#scan-lineup');
-  if(form&&event.target.name!=='direction')previewScreenshot(form);
+  if(!form)return;
+  if(event.target.name==='layout'){
+    const both=form.elements.layout.value==='both';
+    form.querySelector('#screenshot-crop').hidden=both;
+    for(const field of ['cropTop','cropBottom','direction'])form.elements[field].disabled=both;
+    form.querySelector('#screenshot-top-team').hidden=!both;
+  }
+  if(['lineup-image','layout','cropTop','cropBottom'].includes(event.target.id||event.target.name))previewScreenshot(form);
 });
 
 $('#detail').addEventListener('close',event=>{
