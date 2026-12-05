@@ -31,4 +31,14 @@ dialog{max-height:85vh;max-height:85dvh;overflow:auto;overflow-wrap:anywhere}
 .recent-form abbr{text-decoration:none}
 .recent-form .win{background:#dceadc;color:#1e5436}
 .recent-form .loss{background:#f7e0dd;color:#812d28}
+.lineup-actions{position:sticky;top:0;z-index:1;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:4px;padding:4px 0;border-bottom:1px solid #dedfd5}
+.lineup-actions button{padding:8px;font-size:13px}
+#lineup-count{font-size:13px}
+.lineup-player{border-bottom:1px solid #dedfd5}
+.lineup-toggle{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
+.lineup-toggle > span:first-child{flex:1}
+.lineup-toggle input{width:18px;height:18px;margin:0;accent-color:#245b47}
+.lineup-state{width:27px;color:#355346}
+.lineup-position{padding:0 0 8px}
+.lineup-position summary{font-size:13px;color:#355346;cursor:pointer}
 </style><header><h1>Today's Match</h1><button type="button" id="settings-button" data-tab="Settings" aria-pressed="false">⚙ Settings</button></header><main id="main"></main><nav id="nav"></nav><dialog id="detail"></dialog><script src="version.js"></script><script src="clubs.js"></script><script src="app.js"></script></html>

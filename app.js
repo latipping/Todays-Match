@@ -76,7 +76,7 @@ Return one JSON object with these keys: home,away,date,competition,kickoff,venue
  m.id=JSON.stringify([home,away,date,competition].map(x=>String(x||'').trim().toLowerCase()));Object.assign(m,{home,away,date,researchedAt:new Date().toISOString()});return {match:m};
 }
 function render(){ $('#settings-button').setAttribute('aria-pressed',String(tab==='Settings')); $('#nav').innerHTML=['Match','Teams','Learn','Live','Library'].map(t=>`<button class="${tab===t?'active':''}" data-tab="${t}">${({Match:'◉',Teams:'⚑',Learn:'?',Live:'◷',Library:'▤'})[t]}<br>${t}</button>`).join('');let h='';if(tab==='Match'){h=panel('Find your match',`<form id="search"><fieldset ${busy?'disabled':''}><div class="grid team-fields">${clubField('home','Home team',searchDraft?.home??match?.home??'Aston Villa')}${clubField('away','Away team',searchDraft?.away??match?.away??'Crystal Palace')}</div><label>Date<input name="date" type="date" required value="${esc(searchDraft?.date??match?.date??date())}"></label><label>Competition (optional)<input name="competition" placeholder="Premier League, Southern League…" value="${esc(searchDraft?.competition??match?.competition??'')}"></label><button>${busy?'Researching…':'Research match'}</button><button type="button" class="secondary" data-action="manual">Manual match</button></fieldset><p id="status" role="status">${esc(busy?`Researching ${searchDraft.home} v ${searchDraft.away}…`:searchError)}</p></form>`);if(match){h+=panel('Match briefing',`<div class="hero">${esc(match.home)} v ${esc(match.away)}</div><p>${text(match.date)} · ${text(match.kickoff)}<br>${text(match.venue)} · ${text(match.competition)}</p><span class="tag">${esc(match.status||'Unverified')}</span><p class="muted">${match.researchedAt?'Researched '+esc(new Date(match.researchedAt).toLocaleString('en-GB')):'Manually entered'}</p><p>${text(match.summary)}</p>${match.searchStatus?`<p class="muted">${esc(match.searchStatus)}</p>`:''}`)+panel('League table',table(match.table,['team','position','played','points','gd']))+panel('Recent form',teams().map(t=>`<h3>${esc(t.name)}</h3>${recentForm(t.form)}`).join(''))+panel('Head to head',list(match.history))+panel('Tactical lens',list(match.tactics))+sources()}}
-if(tab==='Teams')h=match?sidePicker()+panel(esc(teams()[side]?.name||'Team'),`<p>${text(teams()[side]?.manager)} · ${text(teams()[side]?.lineupStatus)}</p>${formationSummary(teams()[side])}${pitch()}<h3>First-team squad (${players().length})</h3><button data-action="editplayers">Edit team</button>${players().map((p,i)=>`<div class="player" data-player="${i}"><div class="number">${text(p.number)}</div><div><b>${esc(p.name)}</b><br><small>${text(p.position)} · ${text(p.status)}${p.role?' · '+esc(p.role):''}</small></div></div>`).join('')||'<p>No players entered yet.</p>'}`):empty();
+if(tab==='Teams')h=match?sidePicker()+panel(esc(teams()[side]?.name||'Team'),`<p>${text(teams()[side]?.manager)} · ${Array.isArray(teams()[side]?.lineup)?'Manually selected XI':text(teams()[side]?.lineupStatus)}</p>${formationSummary(teams()[side])}${pitch()}${players().length?'<button data-action="editlineup">Edit starting XI</button>':'<button data-action="editplayers">Enter players</button>'}<h3>First-team squad (${players().length})</h3>${players().map((p,i)=>`<div class="player" data-player="${i}"><div class="number">${text(p.number)}</div><div><b>${esc(p.name)}</b><br><small>${text(p.position)} · ${squadStatus(p,i)}${p.role?' · '+esc(p.role):''}</small></div></div>`).join('')||'<p>No players entered yet.</p>'}`):empty();
 if(tab==='Learn')h=match?sidePicker()+panel('Learn the players',`<p>Practise shirt numbers, positions and names. Missed players appear more often.</p><div class="grid"><button data-action="quiz-number">Shirt numbers</button><button data-action="quiz-position">Positions</button></div><p>Score: ${score} / ${total}</p>${quiz?quizView():''}`):empty();
 if(tab==='Live')h=match?panel('In the stands',`<div class="hero">${esc(match.home)} ${esc(match.live?.home??'–')} : ${esc(match.live?.away??'–')} ${esc(match.away)}</div><p class="muted">Manual matchday record — not a live data feed.</p><form id="live"><div class="grid"><label>Home goals<input name="home" type="number" min="0" value="${esc(match.live?.home??0)}"></label><label>Away goals<input name="away" type="number" min="0" value="${esc(match.live?.away??0)}"></label></div><label>Notes / substitutions<textarea name="notes" rows="5">${esc(match.live?.notes||'')}</textarea></label><button>Save score & notes</button></form>`)+panel('What to watch',list(match.watch||match.tactics))+sidePicker()+panel('Quick shirt-number reference',players().filter(p=>p.number!=null).sort((a,b)=>Number(a.number)-Number(b.number)).map(p=>`<div class="player"><div class="number">${esc(p.number)}</div>${esc(p.name)}</div>`).join('')||'No verified numbers.'):empty();
 if(tab==='Library')h=panel('Saved matches',library.map((m,i)=>`<div class="player"><div style="flex:1"><b>${esc(m.home)} v ${esc(m.away)}</b><br><small>${esc(m.date)}</small></div><button data-open="${i}" ${busy?'disabled':''}>Open</button><button class="secondary" data-delete="${i}">×</button></div>`).join('')||'No saved matches.')+panel('Backup',`<button data-action="export">Export JSON</button><label>Import backup<input id="import" type="file" accept="application/json"></label>`);
@@ -124,21 +124,88 @@ function playerUnit(player){
 }
 function formationSummary(team){
   if(!team)return '';
-  const formation=team.formation?`<p>${team.formationStatus?esc(team.formationStatus)+' · ':''}${esc(team.formation)}</p>`:'';
+  const formation=team.formation?`<p>${Array.isArray(team.lineup)?'Original formation · ':team.formationStatus?esc(team.formationStatus)+' · ':''}${esc(team.formation)}</p>`:'';
   const source=webUrl(team.lineupSource)?`<p><a href="${esc(team.lineupSource)}" target="_blank" rel="noopener noreferrer">Lineup source</a></p>`:'';
   return formation+source;
+}
+function startingLineup(team){
+  if(Array.isArray(team?.lineup))return team.lineup;
+  return arr(team?.players).flatMap((player,index)=>{
+    const unit=playerUnit(player);
+    return unit||/starter/i.test(player.status??'')?[{index,unit,flank:playerFlank(player)}]:[];
+  });
+}
+function squadStatus(player,index){
+  const lineup=teams()[side]?.lineup;
+  if(!Array.isArray(lineup))return text(player.status);
+  return lineup.some(entry=>entry.index===index)?'In starting XI':'Out of starting XI';
+}
+function usualUnit(player){
+  const position=String(player.position??'').toLowerCase();
+  if(/goalkeeper|^gk$/.test(position))return 'goalkeeper';
+  if(/back|defender/.test(position))return 'defence';
+  if(/defensive mid|holding mid|^(c?dm)$/.test(position))return 'defensive midfield';
+  if(/attacking mid|^(c?am)$/.test(position))return 'attacking midfield';
+  if(/midfield|^cm$/.test(position))return 'midfield';
+  if(/forward|striker|winger/.test(position))return 'attack';
+  return '';
+}
+function lineupEditor(team){
+  const entries=new Map(startingLineup(team).map(entry=>[entry.index,entry]));
+  const roster=arr(team.players).map((player,index)=>({player,index,entry:entries.get(index)}))
+    .sort((a,b)=>Number(Boolean(b.entry))-Number(Boolean(a.entry)));
+  return `<h2>Edit starting XI</h2><form id="editlineup"><div class="lineup-actions">
+    <span id="lineup-count" role="status"></span><button type="submit">Save lineup</button>
+    <button type="button" class="secondary" data-action="close">Cancel</button></div>
+    ${roster.map(({player,index,entry})=>{
+      const unit=entry?.unit??(playerUnit(player)||usualUnit(player));
+      const flank=entry?.flank??playerFlank(player);
+      return `<div class="lineup-player" data-lineup-index="${index}">
+        <label class="lineup-toggle"><span>${esc(player.name)}</span><input type="checkbox" name="starter" ${entry?'checked':''}><span class="lineup-state" aria-hidden="true"></span></label>
+        <details class="lineup-position" ${entry?'':'hidden'}><summary>Position on pitch</summary>
+          <div class="grid"><label>Row<select name="unit"><option value="">Unspecified</option>${formationUnits.map(value=>`<option ${unit===value?'selected':''}>${value}</option>`).join('')}</select></label>
+          <label>Side<select name="flank"><option value="">Unspecified</option>${formationFlanks.map(value=>`<option ${flank===value?'selected':''}>${value}</option>`).join('')}</select></label></div>
+        </details></div>`;
+    }).join('')}</form>`;
+}
+function updateLineupPicker(form){
+  const boxes=[...form.querySelectorAll('[name="starter"]')];
+  const count=boxes.filter(box=>box.checked).length;
+  form.querySelector('#lineup-count').textContent=`${count} / 11 selected`;
+  form.querySelector('button[type="submit"]').disabled=count>11;
+  for(const box of boxes){
+    box.disabled=count>=11&&!box.checked;
+    box.parentElement.querySelector('.lineup-state').textContent=box.checked?'In':'Out';
+    box.closest('.lineup-player').querySelector('.lineup-position').hidden=!box.checked;
+  }
+}
+function saveLineup(form){
+  const selected=[...form.querySelectorAll('[data-lineup-index]')].filter(row=>row.querySelector('[name="starter"]').checked);
+  if(selected.length>11)return;
+  teams()[side].lineup=selected.map(row=>({
+    index:Number(row.dataset.lineupIndex),
+    unit:row.querySelector('[name="unit"]').value,
+    flank:row.querySelector('[name="flank"]').value
+  }));
+  $('#detail').close();
+  store(match);
 }
 function pitch(){
   const formation=String(teams()[side]?.formation??'').trim();
   const midfieldFour=/^3\s*[-–]\s*4\s*[-–]/.test(formation);
-  const rows=new Map(formationUnits.map(unit=>[unit,[]]));
-  players().forEach((player,index)=>{
-    const unit=playerUnit(player);
-    const row=midfieldFour&&unit==='defensive midfield'?'midfield':unit;
-    const flank=playerFlank(player);
-    rows.get(row)?.push({player,index,flank});
-  });
+  const rows=new Map([...formationUnits,'position unassigned'].map(unit=>[unit,[]]));
+  const team=teams()[side];
+  for(const {index,unit,flank} of startingLineup(team)){
+    const player=players()[index];
+    if(!player)continue;
+    let row=rows.has(unit)?unit:'position unassigned';
+    if(midfieldFour&&row==='defensive midfield')row='midfield';
+    rows.get(row).push({player,index,flank:formationFlanks.includes(flank)?flank:''});
+  }
+  const unassigned=rows.get('position unassigned');
+  rows.delete('position unassigned');
   const occupied=[...rows].filter(([,entries])=>entries.length).reverse();
+  if(unassigned.length)occupied.push(['position unassigned',unassigned]);
   if(!occupied.length)return '<p class="muted">No formation available.</p>';
   const position=flank=>flank?formationFlanks.indexOf(flank):2;
   const layout=occupied.map(([unit,entries])=>{
@@ -210,17 +277,18 @@ function saveTeam(form){
 }
 function nextQuiz(mode){let p=players().filter(x=>x.name&&(mode==='number'?x.number!=null&&x.number!=='':x.position));let value=x=>String(mode==='number'?x.number:x.position);if(new Set(p.map(value)).size<2){quiz=null;alert('Not enough distinct verified player details for this quiz.');render();return}let pool=p.flatMap(x=>Array(Math.min(5,1+(missed[x.name]||0))).fill(x)), target=pool[Math.floor(Math.random()*pool.length)], opts=[...new Set(p.map(value))].filter(x=>x!==value(target)).sort(()=>Math.random()-.5).slice(0,3);opts.push(value(target));opts.sort(()=>Math.random()-.5);quiz={mode,target,opts,correct:value(target),answered:null};render()}
 function quizView(){return `<h3>${esc(quiz.target.name)} — ${quiz.mode==='number'?'shirt number?':'position?'}</h3>${quiz.opts.map((o,i)=>`<button class="answer ${quiz.answered!==null?(o===quiz.correct?'good':o===quiz.answered?'bad':''):''}" data-answer="${i}" ${quiz.answered!==null?'disabled':''}>${esc(o)}</button>`).join('')}${quiz.answered!==null?`<p>${quiz.answered===quiz.correct?'Correct!':'Answer: '+esc(quiz.correct)}. ${esc(quiz.target.role||'')}</p><button data-action="next">Next question</button>`:''}`}
-function dialog(html){$('#detail').innerHTML=html+'<button class="secondary" data-action="close">Close</button>';$('#detail').showModal()}
+function dialog(html,showClose=true){$('#detail').innerHTML=html+(showClose?'<button class="secondary" data-action="close">Close</button>':'');$('#detail').showModal()}
 function formData(f){return Object.fromEntries(new FormData(f))}
 function manual(f){let d=formData(f);store({...d,id:crypto.randomUUID?.()||Date.now().toString(),status:'Manual / unverified',teams:[{name:d.home,players:[]},{name:d.away,players:[]}],sources:[]})}
-document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete],[data-answer]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;quiz=null;render();return}if(d.player!==undefined){let p=players()[+d.player];if(p)dialog(`<h2>${esc(p.name)}</h2><p>Shirt ${text(p.number)} · ${text(p.position)}</p><p>${text(p.role)}</p><p>${text(p.memory)}</p><p>${text(p.bio)}</p>`);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;quiz=null;score=0;total=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}if(d.answer!==undefined&&quiz&&quiz.answered===null){quiz.answered=quiz.opts[+d.answer];total++;if(quiz.answered===quiz.correct){score++;missed[quiz.target.name]=Math.max(0,(missed[quiz.target.name]||0)-1)}else missed[quiz.target.name]=(missed[quiz.target.name]||0)+1;save('tm-missed',missed);render();return}switch(d.action){case 'manual':if($('#search').reportValidity()&&completeClubNames($('#search')))manual($('#search'));break;case 'close':$('#detail').close();break;case 'quiz-number':nextQuiz('number');break;case 'quiz-position':nextQuiz('position');break;case 'next':nextQuiz(quiz.mode);break;case 'forgetkey':if(provider==='openai'){openaiKey='';localStorage.removeItem('tm-openai-key')}else{personalKey='';localStorage.removeItem('tm-personal-key')};render();break;case 'logout':session='';save('tm-session','');render();break;case 'editplayers':dialog(`<h2>Edit ${esc(teams()[side].name)}</h2><form id="editplayers"><div id="player-fields">${players().map(playerFields).join('')}</div><button type="button" class="secondary" data-action="addplayer">Add player</button><button>Save team</button></form>`);break;
+document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete],[data-answer]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;quiz=null;render();return}if(d.player!==undefined){let p=players()[+d.player];if(p)dialog(`<h2>${esc(p.name)}</h2><p>Shirt ${text(p.number)} · ${text(p.position)}</p><p>${text(p.role)}</p><p>${text(p.memory)}</p><p>${text(p.bio)}</p>`);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;quiz=null;score=0;total=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}if(d.answer!==undefined&&quiz&&quiz.answered===null){quiz.answered=quiz.opts[+d.answer];total++;if(quiz.answered===quiz.correct){score++;missed[quiz.target.name]=Math.max(0,(missed[quiz.target.name]||0)-1)}else missed[quiz.target.name]=(missed[quiz.target.name]||0)+1;save('tm-missed',missed);render();return}switch(d.action){case 'manual':if($('#search').reportValidity()&&completeClubNames($('#search')))manual($('#search'));break;case 'close':$('#detail').close();break;case 'quiz-number':nextQuiz('number');break;case 'quiz-position':nextQuiz('position');break;case 'next':nextQuiz(quiz.mode);break;case 'forgetkey':if(provider==='openai'){openaiKey='';localStorage.removeItem('tm-openai-key')}else{personalKey='';localStorage.removeItem('tm-personal-key')};render();break;case 'logout':session='';save('tm-session','');render();break;case 'editlineup':dialog(lineupEditor(teams()[side]),false);updateLineupPicker($('#editlineup'));break;
+case 'editplayers':dialog(`<h2>Edit ${esc(teams()[side].name)}</h2><form id="editplayers"><div id="player-fields">${players().map(playerFields).join('')}</div><button type="button" class="secondary" data-action="addplayer">Add player</button><button>Save team</button></form>`);break;
 case 'addplayer':$('#player-fields').insertAdjacentHTML('beforeend',playerFields());$('#player-fields').lastElementChild.querySelector('input').focus();break;
 case 'removeplayer':b.closest('.edit-player').remove();break;case 'export':{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(library,null,2)],{type:'application/json'}));a.download='todays-match-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);break}case 'adminlist':try{let j=await api('admin/list',{secret:$('#admin').secret.value});$('#adminresult').innerHTML=arr(j.invites).map(i=>`<p>${esc(i.name)} · ${esc(i.revoked?'Revoked':'Active')} · ${esc(i.daily_limit)}/day <button data-action="revoke" data-id="${esc(i.id)}">Revoke</button></p>`).join('')}catch(e){alert(e.message)}break;case 'revoke':try{await api('admin/revoke',{secret:$('#admin').secret.value,id:b.dataset.id});b.parentElement.textContent='Revoked'}catch(e){alert(e.message)}break}});
 document.addEventListener('submit',async e=>{e.preventDefault();let f=e.target,d=formData(f);try{if(f.id==='search'){if(!completeClubNames(f))return;d=formData(f);if(mode==='family'&&!session)throw Error('Activate your device in Settings first, or use Manual match.');if(mode==='personal'&&!(provider==='openai'?openaiKey:personalKey))throw Error('Add your selected provider API key in Settings first.');searchDraft=d;searchError='';match=null;side=0;quiz=null;score=0;total=0;busy=true;render();try{let j=mode==='personal'?await personalResearch(d):await api('research',d);busy=false;
 const researched=j.match;
 researched.home=d.home;researched.away=d.away;
 arr(researched.teams).slice(0,2).forEach((team,index)=>{if(team)team.name=index===0?d.home:d.away});
-store(researched)}catch(err){searchError=err.message}finally{busy=false;render()}}else if(f.id==='personal'){mode=d.mode;provider=d.provider;openaiModel=d.openaiModel.trim();if(d.openaiKey.trim())openaiKey=d.openaiKey.trim();save('tm-provider',provider);save('tm-openai-model',openaiModel);save('tm-openai-key',openaiKey);personalModel=d.model.trim();if(d.key.trim())personalKey=d.key.trim();save('tm-mode',mode);save('tm-personal-model',personalModel);save('tm-personal-key',personalKey);render();$('#personalstatus').textContent='Settings saved.'}else if(f.id==='settings'){endpoint=d.endpoint.replace(/\/$/,'');save('tm-endpoint',endpoint);render()}else if(f.id==='login'){let j=await api('activate',d);session=j.token;save('tm-session',session);render();$('#status').textContent='Device activated.'}else if(f.id==='admin'){let j=await api('admin/create',d);$('#adminresult').innerHTML=`<p>Copy this code now (shown once):</p><textarea readonly>${esc(j.code)}</textarea>`}else if(f.id==='live'){match.live=d;store(match)}else if(f.id==='editplayers')saveTeam(f)}catch(err){let s=$('#status');if(s)s.textContent=err.message;else alert(err.message)}});
+store(researched)}catch(err){searchError=err.message}finally{busy=false;render()}}else if(f.id==='personal'){mode=d.mode;provider=d.provider;openaiModel=d.openaiModel.trim();if(d.openaiKey.trim())openaiKey=d.openaiKey.trim();save('tm-provider',provider);save('tm-openai-model',openaiModel);save('tm-openai-key',openaiKey);personalModel=d.model.trim();if(d.key.trim())personalKey=d.key.trim();save('tm-mode',mode);save('tm-personal-model',personalModel);save('tm-personal-key',personalKey);render();$('#personalstatus').textContent='Settings saved.'}else if(f.id==='settings'){endpoint=d.endpoint.replace(/\/$/,'');save('tm-endpoint',endpoint);render()}else if(f.id==='login'){let j=await api('activate',d);session=j.token;save('tm-session',session);render();$('#status').textContent='Device activated.'}else if(f.id==='admin'){let j=await api('admin/create',d);$('#adminresult').innerHTML=`<p>Copy this code now (shown once):</p><textarea readonly>${esc(j.code)}</textarea>`}else if(f.id==='live'){match.live=d;store(match)}else if(f.id==='editlineup')saveLineup(f);else if(f.id==='editplayers')saveTeam(f)}catch(err){let s=$('#status');if(s)s.textContent=err.message;else alert(err.message)}});
 document.addEventListener('input',e=>{
   if(e.target.matches('[data-club]'))suggestClubs(e.target);
 });
@@ -242,4 +310,4 @@ document.addEventListener('invalid',e=>{
   const row=e.target.closest('.edit-player');
   if(row)row.open=true;
 },true);
-document.addEventListener('change',async e=>{if(e.target.id==='import'){try{let a=JSON.parse(await e.target.files[0].text());if(!Array.isArray(a)||a.some(m=>!m.id||!m.home||!m.away||!Array.isArray(m.teams)))throw Error('Invalid backup');library=[...a,...library.filter(m=>!a.some(x=>x.id===m.id))].slice(0,30);save('tm-library',library);match=library[0]||null;render()}catch(e){alert(e.message)}}});render();if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});
+document.addEventListener('change',async e=>{if(e.target.matches('#editlineup [name="starter"]'))updateLineupPicker(e.target.form);if(e.target.id==='import'){try{let a=JSON.parse(await e.target.files[0].text());if(!Array.isArray(a)||a.some(m=>!m.id||!m.home||!m.away||!Array.isArray(m.teams)))throw Error('Invalid backup');library=[...a,...library.filter(m=>!a.some(x=>x.id===m.id))].slice(0,30);save('tm-library',library);match=library[0]||null;render()}catch(e){alert(e.message)}}});render();if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});
