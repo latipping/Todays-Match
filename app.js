@@ -103,7 +103,11 @@ function mergeQuickLineup(result,previous){
  return {...previous,...result,sources,teams};
 }
 function render(){ $('#settings-button').setAttribute('aria-pressed',String(tab==='Settings')); $('#nav').innerHTML=['Match','Teams','Learn','Live','Library'].map(t=>`<button class="${tab===t?'active':''}" data-tab="${t}">${({Match:'◉',Teams:'⚑',Learn:'?',Live:'◷',Library:'▤'})[t]}<br>${t}</button>`).join('');let h='';if(tab==='Match'){h=panel('Find your match',`<form id="search"><fieldset ${busy?'disabled':''}><div class="grid team-fields">${clubField('home','Home team',searchDraft?.home??match?.home??'Aston Villa')}${clubField('away','Away team',searchDraft?.away??match?.away??'Crystal Palace')}</div><label>Date<input name="date" type="date" required value="${esc(searchDraft?.date??match?.date??date())}"></label><label>Competition (optional)<input name="competition" placeholder="Premier League, Southern League…" value="${esc(searchDraft?.competition??match?.competition??'')}"></label><button type="submit" value="lineup">${busy?'Searching…':mode==='personal'?'Find lineups':'Research match'}</button>${mode==='personal'?'<button type="submit" value="full" class="secondary">Full briefing</button>':''}<button type="button" class="secondary" data-action="manual">Manual match</button><button type="button" class="secondary" data-action="flashscore">Find on Flashscore</button></fieldset><p id="status" role="status">${esc(busy?`Researching ${searchDraft.home} v ${searchDraft.away}…`:searchError)}</p></form>`);if(match){h+=panel('Match briefing',`<div class="hero">${esc(match.home)} v ${esc(match.away)}</div><p>${text(match.date)} · ${text(match.kickoff)}<br>${text(match.venue)} · ${text(match.competition)}</p><span class="tag">${esc(match.status||'Unverified')}</span><p class="muted">${match.researchedAt?'Researched '+esc(new Date(match.researchedAt).toLocaleString('en-GB')):'Manually entered'}</p><p>${text(match.summary)}</p>${match.searchStatus?`<p class="muted">${esc(match.searchStatus)}</p>`:''}`)+panel('League table',table(match.table,['team','position','played','points','gd']))+panel('Recent form',teams().map(t=>`<h3>${esc(t.name)}</h3>${recentForm(t.form)}`).join(''))+panel('Head to head',list(match.history))+panel('Tactical lens',list(match.tactics))+sources()}}
-if(tab==='Teams')h=match?sidePicker()+panel(esc(teams()[side]?.name||'Team'),`<p>${text(teams()[side]?.manager)} · ${Array.isArray(teams()[side]?.lineup)?'Manually selected XI':text(teams()[side]?.lineupStatus)}</p>${formationSummary(teams()[side])}${pitch()}${players().length?'<button data-action="editlineup">Edit starting XI</button>':'<button data-action="editplayers">Enter players</button>'}<button type="button" class="secondary" data-action="importlineup">Import lineup screenshot</button><h3>First-team squad (${players().length})</h3>${players().map((p,i)=>`<div class="player" data-player="${i}"><div class="number">${text(p.number)}</div><div><b>${esc(p.name)}</b><br><small>${text(p.position)} · ${squadStatus(p,i)}${p.role?' · '+esc(p.role):''}</small></div></div>`).join('')||'<p>No players entered yet.</p>'}`):empty();
+if(tab==='Teams'){
+  const team=teams()[side];
+  const summary=playerDetails([team?.manager,Array.isArray(team?.lineup)?'Manually selected XI':team?.lineupStatus]);
+  h=match?sidePicker()+panel(esc(team?.name||'Team'),`${summary?`<p>${summary}</p>`:''}${formationSummary(team)}${pitch()}${players().length?'<button data-action="editlineup">Edit starting XI</button>':'<button data-action="editplayers">Enter players</button>'}<button type="button" class="secondary" data-action="importlineup">Import lineup screenshot</button><h3>First-team squad (${players().length})</h3>${players().map(squadPlayer).join('')||'<p>No players entered yet.</p>'}`):empty();
+}
 if(tab==='Learn')h=match?sidePicker()+panel('Learn the players',`<p>Practise shirt numbers, positions and names. Missed players appear more often.</p><div class="grid"><button data-action="quiz-number">Shirt numbers</button><button data-action="quiz-position">Positions</button></div><p>Score: ${score} / ${total}</p>${quiz?quizView():''}`):empty();
 if(tab==='Live')h=match?panel('In the stands',`<div class="hero">${esc(match.home)} ${esc(match.live?.home??'–')} : ${esc(match.live?.away??'–')} ${esc(match.away)}</div><p class="muted">Manual matchday record — not a live data feed.</p><form id="live"><div class="grid"><label>Home goals<input name="home" type="number" min="0" value="${esc(match.live?.home??0)}"></label><label>Away goals<input name="away" type="number" min="0" value="${esc(match.live?.away??0)}"></label></div><label>Notes / substitutions<textarea name="notes" rows="5">${esc(match.live?.notes||'')}</textarea></label><button>Save score & notes</button></form>`)+panel('What to watch',list(match.watch||match.tactics))+sidePicker()+panel('Quick shirt-number reference',players().filter(p=>p.number!=null).sort((a,b)=>Number(a.number)-Number(b.number)).map(p=>`<div class="player"><div class="number">${esc(p.number)}</div>${esc(p.name)}</div>`).join('')||'No verified numbers.'):empty();
 if(tab==='Library')h=panel('Saved matches',library.map((m,i)=>`<div class="player"><div style="flex:1"><b>${esc(m.home)} v ${esc(m.away)}</b><br><small>${esc(m.date)}</small></div><button data-open="${i}" ${busy?'disabled':''}>Open</button><button class="secondary" data-delete="${i}">×</button></div>`).join('')||'No saved matches.')+panel('Backup',`<button data-action="export">Export JSON</button><label>Import backup<input id="import" type="file" accept="application/json"></label>`);
@@ -164,8 +168,34 @@ function startingLineup(team){
 }
 function squadStatus(player,index){
   const lineup=teams()[side]?.lineup;
-  if(!Array.isArray(lineup))return text(player.status);
+  if(!Array.isArray(lineup))return player.status;
   return lineup.some(entry=>entry.index===index)?'In starting XI':'Out of starting XI';
+}
+function hasPlayerDetail(value){
+  return value!=null&&String(value).trim()!==''&&!/^not available$/i.test(String(value).trim());
+}
+function playerDetails(values){
+  return values.filter(hasPlayerDetail).map(esc).join(' · ');
+}
+function displayedPosition(player,index){
+  if(hasPlayerDetail(player.position))return player.position;
+  const slot=startingLineup(teams()[side]).find(entry=>entry.index===index);
+  if(!slot?.unit)return '';
+  const unit=slot.unit[0].toUpperCase()+slot.unit.slice(1);
+  return slot.flank&&slot.flank!=='centre'?`${unit} (${slot.flank})`:unit;
+}
+function squadPlayer(player,index){
+  const details=playerDetails([displayedPosition(player,index),squadStatus(player,index),player.role]);
+  const number=hasPlayerDetail(player.number)?`<div class="number">${esc(player.number)}</div>`:'';
+  return `<div class="player" data-player="${index}">${number}<div><b>${esc(player.name)}</b>${details?`<br><small>${details}</small>`:''}</div></div>`;
+}
+function showPlayer(index){
+  const player=players()[index];
+  if(!player)return;
+  const shirt=hasPlayerDetail(player.number)?'Shirt '+player.number:'';
+  const details=playerDetails([shirt,displayedPosition(player,index)]);
+  const notes=[player.role,player.memory,player.bio].filter(hasPlayerDetail).map(value=>`<p>${esc(value)}</p>`).join('');
+  dialog(`<h2>${esc(player.name)}</h2>${details?`<p>${details}</p>`:''}${notes}`);
 }
 function usualUnit(player){
   const position=String(player.position??'').toLowerCase();
@@ -307,7 +337,7 @@ function quizView(){return `<h3>${esc(quiz.target.name)} — ${quiz.mode==='numb
 function dialog(html,showClose=true){$('#detail').innerHTML=html+(showClose?'<button class="secondary" data-action="close">Close</button>':'');$('#detail').showModal()}
 function formData(f){return Object.fromEntries(new FormData(f))}
 function manual(f){let d=formData(f);store({...d,id:crypto.randomUUID?.()||Date.now().toString(),status:'Manual / unverified',teams:[{name:d.home,players:[]},{name:d.away,players:[]}],sources:[]})}
-document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete],[data-answer]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;quiz=null;render();return}if(d.player!==undefined){let p=players()[+d.player];if(p)dialog(`<h2>${esc(p.name)}</h2><p>Shirt ${text(p.number)} · ${text(p.position)}</p><p>${text(p.role)}</p><p>${text(p.memory)}</p><p>${text(p.bio)}</p>`);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;quiz=null;score=0;total=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}if(d.answer!==undefined&&quiz&&quiz.answered===null){quiz.answered=quiz.opts[+d.answer];total++;if(quiz.answered===quiz.correct){score++;missed[quiz.target.name]=Math.max(0,(missed[quiz.target.name]||0)-1)}else missed[quiz.target.name]=(missed[quiz.target.name]||0)+1;save('tm-missed',missed);render();return}switch(d.action){case 'flashscore':{
+document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete],[data-answer]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;quiz=null;render();return}if(d.player!==undefined){showPlayer(+d.player);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;quiz=null;score=0;total=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}if(d.answer!==undefined&&quiz&&quiz.answered===null){quiz.answered=quiz.opts[+d.answer];total++;if(quiz.answered===quiz.correct){score++;missed[quiz.target.name]=Math.max(0,(missed[quiz.target.name]||0)-1)}else missed[quiz.target.name]=(missed[quiz.target.name]||0)+1;save('tm-missed',missed);render();return}switch(d.action){case 'flashscore':{
 const form=$('#search');
 if(!form.reportValidity()||!completeClubNames(form))break;
 const {home,away,date}=formData(form);
