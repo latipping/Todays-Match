@@ -16,10 +16,10 @@ async function personalResearch(d){
 
 1. Search for the exact fixture and date, then search separately for each club's starting XI, team news and match centre. Look for lineups published close to kickoff, even if previews say "not yet announced". Prefer the league match centre, official club match centre or official team-sheet post, then a reliable live match centre. Verify the opponent, date and competition before using a team sheet. Do not reuse lineups from earlier meetings. If the fixture cannot be verified, report that and leave its lineups unavailable.
 2. For each team separately, use the published starting XI and bench when found. Set lineupStatus to "Confirmed" only when a source actually names the starters for this fixture, and give its URL in lineupSource. If no published XI is found, use recent starting elevens, current squad, availability and team news to predict the most likely starters and formation. Set lineupStatus to "Predicted". Select up to eleven known players, leaving gaps if evidence is thin. Set lineupStatus to "Unavailable" if there is too little evidence to predict. Never invent players.
-3. A confirmed XI can still have a predicted formation. Set formationStatus to "Published" only if the formation is explicitly stated in the linked lineup source, otherwise "Predicted" if you can infer one from the players' roles, or "Unavailable". Use status exactly "Confirmed starter", "Predicted starter", "Substitute" or "Squad" for each player. For starters only, assign a unit when supported by the lineup or your prediction: "goalkeeper", "defence", "defensive midfield", "midfield", "attacking midfield", "attack". Put a double pivot on the same defensive midfield row. Keep usual position separate from role in this match. Use null for unknown units.
+3. A confirmed XI can still have a predicted formation. Set formationStatus to "Published" only if the formation is explicitly stated in the linked lineup source, otherwise "Predicted" if you can infer one from the players' roles, or "Unavailable". Use status exactly "Confirmed starter", "Predicted starter", "Substitute" or "Squad" for each player. For starters only, assign a unit when supported by the lineup or your prediction: "goalkeeper", "defence", "defensive midfield", "midfield", "attacking midfield", "attack". Use the published positional lineup diagram or explicitly reported match roles when available. A starting list alone does not establish positions or formation. For each starter, set flank using the team's left and right when facing the opponent's goal: "left", "inside left", "centre", "inside right", or "right". In a back three use left, centre and right for the three centre-backs. In a 3-4-2-1, use left and right for the wing-backs in midfield, inside left and inside right for the double pivot in defensive midfield, and inside left and inside right for the two attacking midfielders. Identify which player actually occupies each slot using the lineup source. For a predicted lineup use recent match roles, preferred side and reliable squad information to predict slots, and ensure the XI matches the formation. Do not infer a player's side from the order of an unordered list. Keep usual position separate from the role and slot in this match. Use null for unknown units or flanks and for non-starters. Verify the manager is in charge of the specified club on the fixture date, or return null.
 4. Include verified first-team squad members outside the XI and bench, using dated or official sources. Prioritise the XI, formation and sources over bios and tactical notes. Use full club names and keep each optional field brief. Use null or empty arrays for unknown details.
 
-Return one JSON object with these keys: home,away,date,competition,kickoff,venue,status,summary,table:[{team,position,played,points,gd}],history:[string],tactics:[string],watch:[string],uncertainties:[string],teams:[{name,manager,formation,formationStatus,lineupStatus,lineupSource,form:[string],players:[{name,number,position,status,unit,role,memory,bio}]}]. Return two teams in home-away order. Do not add commentary outside the JSON.`;
+Return one JSON object with these keys: home,away,date,competition,kickoff,venue,status,summary,table:[{team,position,played,points,gd}],history:[string],tactics:[string],watch:[string],uncertainties:[string],teams:[{name,manager,formation,formationStatus,lineupStatus,lineupSource,form:[string],players:[{name,number,position,status,unit,flank,role,memory,bio}]}]. Return two teams in home-away order. Do not add commentary outside the JSON.`;
 
  let output='',sources=[],searchUsed=false;
  if(provider==='openai'){
@@ -101,6 +101,19 @@ function webUrl(url){
 function sources(){return panel('Sources & uncertainty',list(match.uncertainties)+arr(match.sources).filter(s=>/^https?:\/\//i.test(s.url||'')).map(s=>`<p><a target="_blank" rel="noopener noreferrer" href="${esc(s.url)}">${esc(s.title||s.url)}</a></p>`).join(''))}
 const formationUnits=['goalkeeper','defence','defensive midfield','midfield','attacking midfield','attack'];
 const legacyUnits=['goalkeeper','defence','midfield','attack'];
+const formationFlanks=['left','inside left','centre','inside right','right'];
+function playerFlank(player){
+  if(formationFlanks.includes(player.flank))return player.flank;
+  if(player.flank==='unknown')return '';
+  for(const description of [player.role,player.position]){
+    const words=String(description??'').toLowerCase().replace(/[-–]/g,' ');
+    const inside=words.match(/\b(?:inside|centre|central) (left|right)\b|\b(left|right) (?:centre|central)\b/);
+    if(inside)return 'inside '+(inside[1]||inside[2]);
+    const wide=words.match(/\b(left|right)(?: sided| back| wing| centre| forward| midfielder| attacker| defensive| attacking)\b/);
+    if(wide)return wide[1];
+  }
+  return '';
+}
 function playerUnit(player){
   const status=String(player.status??'').toLowerCase();
   if(/substitute|bench|squad|reserve|unavailable/.test(status))return '';
@@ -116,10 +129,25 @@ function formationSummary(team){
   return formation+source;
 }
 function pitch(){
-  const rows=formationUnits.map(unit=>({unit,players:players().map((player,index)=>({player,index})).filter(({player})=>playerUnit(player)===unit)}))
-    .filter(row=>row.players.length).reverse();
-  if(!rows.length)return '<p class="muted">No formation available.</p>';
-  return `<div class="pitch">${rows.map(row=>`<div><div class="unit-label">${row.unit}</div><div class="line">${row.players.map(({player,index})=>`<button data-player="${index}"><span class="shirt">${esc(player.number??'–')}</span>${esc(player.name)}</button>`).join('')}</div></div>`).join('')}</div><small>Illustrative positional layout, not tracking data.</small>`;
+  const formation=String(teams()[side]?.formation??'').trim();
+  const midfieldFour=/^3\s*[-–]\s*4\s*[-–]/.test(formation);
+  const rows=new Map(formationUnits.map(unit=>[unit,[]]));
+  players().forEach((player,index)=>{
+    const unit=playerUnit(player);
+    const row=midfieldFour&&unit==='defensive midfield'?'midfield':unit;
+    const flank=playerFlank(player);
+    rows.get(row)?.push({player,index,flank});
+  });
+  const occupied=[...rows].filter(([,entries])=>entries.length).reverse();
+  if(!occupied.length)return '<p class="muted">No formation available.</p>';
+  const position=flank=>flank?formationFlanks.indexOf(flank):2;
+  const layout=occupied.map(([unit,entries])=>{
+    entries.sort((a,b)=>position(a.flank)-position(b.flank));
+    return `<div><div class="unit-label">${unit}</div><div class="line">${entries.map(({player,index,flank})=>`<button data-player="${index}"${flank?` title="${flank}"`:''}><span class="shirt">${esc(player.number??'–')}</span>${esc(player.name)}</button>`).join('')}</div></div>`;
+  }).join('');
+  const uncertain=occupied.some(([,entries])=>entries.length>1&&
+    (entries.some(entry=>!entry.flank)||new Set(entries.map(entry=>entry.flank)).size!==entries.length));
+  return `<div class="pitch">${layout}</div><small>${uncertain?'Some left-to-right positions are unspecified.':'Left and right are shown from the team’s attacking perspective.'}</small>`;
 }
 const clubs=clubDivisions.flatMap(([,division,names])=>names.map(name=>({name,division})));
 function clubField(name,label,value){
@@ -165,6 +193,7 @@ function playerFields(player={},index=''){
     <div class="grid"><label>Shirt number<input name="number" inputmode="numeric" value="${esc(player.number)}"></label><label>Position<input name="position" placeholder="Defensive midfielder" value="${esc(player.position)}"></label></div>
     <label>Match status<select name="status"><option value="">Unknown</option>${statuses.map(value=>`<option ${value===status?'selected':''}>${esc(value)}</option>`).join('')}</select></label>
     <label>Formation row<select name="unit"><option value="">None</option>${formationUnits.map(unit=>`<option ${unit===playerUnit(player)?'selected':''}>${unit}</option>`).join('')}</select></label>
+    <label>Side of pitch<select name="flank"><option value="unknown">Unspecified</option>${formationFlanks.map(flank=>`<option ${flank===playerFlank(player)?'selected':''}>${flank}</option>`).join('')}</select></label>
     <label>Match role<input name="role" placeholder="Double pivot" value="${esc(player.role)}"></label>
     <button type="button" class="secondary" data-action="removeplayer">Remove player</button></details>`;
 }
@@ -173,7 +202,7 @@ function saveTeam(form){
   teams()[side].players=[...form.querySelectorAll('.edit-player')].map(row=>{
     const value=name=>row.querySelector(`[name="${name}"]`).value.trim();
     const previous=row.dataset.playerIndex===''?{}:existing[Number(row.dataset.playerIndex)];
-    return {...previous,name:value('playerName'),number:value('number')||null,position:value('position'),status:value('status'),unit:value('unit'),line:null,role:value('role')};
+    return {...previous,name:value('playerName'),number:value('number')||null,position:value('position'),status:value('status'),unit:value('unit'),flank:value('flank'),line:null,role:value('role')};
   });
   teams()[side].lineupStatus='Manually edited';
   $('#detail').close();
