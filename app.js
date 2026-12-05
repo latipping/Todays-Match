@@ -2,12 +2,94 @@
 const $=s=>document.querySelector(s), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), arr=v=>Array.isArray(v)?v:[], read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}}, save=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
 let library=read('tm-library',[]), match=library[0]||null, tab='Match', side=0, session=read('tm-session',''), endpoint=read('tm-endpoint',''), busy=false;
 let searchDraft=null, searchError='';
+let tvPending=null, tvError=null;
 const date=()=>{let p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}`};
 const teams=()=>arr(match?.teams), players=()=>arr(teams()[side]?.players), text=(v)=>esc(v||'Not available'), list=v=>arr(v).map(x=>`<p>• ${esc(x)}</p>`).join('')||'<p class="muted">Not verified / unavailable.</p>', panel=(title,body)=>`<section><h2>${title}</h2>${body}</section>`;
 function store(m){if(match?.id!==m.id)side=0;match=m;searchDraft=null;searchError='';library=[m,...library.filter(x=>x.id!==m.id)].slice(0,30);save('tm-library',library);render()}
 async function api(path,body){let r=await fetch(endpoint.replace(/\/$/,'')+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(session?{Authorization:'Bearer '+session}:{})},body:JSON.stringify(body)});let j=await r.json();if(!r.ok)throw Error(j.error||'Request failed');return j}
 let mode=read('tm-mode',session?'family':'personal'), personalKey=read('tm-personal-key',''), personalModel=read('tm-personal-model','gemini-2.5-flash');
 let provider=read('tm-provider','gemini'), openaiKey=read('tm-openai-key',''), openaiModel=read('tm-openai-model','gpt-5-mini');
+async function providerSearch(prompt,quick,maxTokens){
+ if(!(provider==='openai'?openaiKey:personalKey))throw Error('Add your selected provider API key in Settings first.');
+ let output='',sources=[],searchUsed=false;
+ if(provider==='openai'){
+  const r=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+openaiKey},body:JSON.stringify({model:openaiModel,input:prompt,tools:[{type:'web_search',external_web_access:true,...(quick?{search_context_size:'low'}:{})}],tool_choice:{type:'web_search'},...(quick?{}:{include:['web_search_call.action.sources']}),max_output_tokens:maxTokens,...(quick&&openaiModel==='gpt-5-mini'?{reasoning:{effort:'low'}}:{}),store:false})});
+  const j=await r.json();
+  if(!r.ok)throw Error('OpenAI: '+(j.error?.message||'HTTP '+r.status));
+  if(j.status==='incomplete')throw Error('OpenAI ended the search response before completing the response. Try again.');
+  const calls=arr(j.output).filter(item=>item.type==='web_search_call'&&item.status==='completed');
+  const parts=arr(j.output).filter(item=>item.type==='message').flatMap(item=>arr(item.content)).filter(part=>part.type==='output_text');
+  const citations=parts.flatMap(part=>arr(part.annotations)).filter(annotation=>annotation.type==='url_citation');
+  searchUsed=Boolean(calls.length||citations.length);
+  output=parts.map(part=>part.text||'').join('');
+  sources=[...citations,...calls.flatMap(call=>arr(call.action?.sources))];
+ }else{
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(personalModel)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':personalKey},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.2,maxOutputTokens:maxTokens,...(quick&&personalModel==='gemini-2.5-flash'?{thinkingConfig:{thinkingBudget:0}}:{})}})});
+  const j=await r.json();
+  if(!r.ok)throw Error('Gemini: '+(j.error?.message||'HTTP '+r.status));
+  const candidate=j.candidates?.[0];
+  if(candidate?.finishReason==='MAX_TOKENS')throw Error('Gemini ended the search response before completing the response. Try again.');
+  output=arr(candidate?.content?.parts).filter(part=>!part.thought).map(part=>part.text||'').join('');
+  const grounding=candidate?.groundingMetadata;
+  sources=arr(grounding?.groundingChunks).filter(chunk=>chunk.web?.uri).map(({web})=>({title:web.title,url:web.uri}));
+  searchUsed=Boolean(arr(grounding?.webSearchQueries).length||sources.length);
+ }
+
+ const name=provider==='openai'?'OpenAI':'Gemini';
+ let data;
+ try{
+  data=JSON.parse(output.slice(output.indexOf('{'),output.lastIndexOf('}')+1));
+ }catch{
+  throw Error(searchUsed?`${name} searched the web but returned an unreadable response. Try again.`:`${name} returned no usable response or evidence of web search. Try another search-capable model in Settings.`);
+ }
+ const citations=[...new Map(sources.filter(source=>webUrl(source.url)).map(source=>[source.url,{title:source.title,url:source.url}])).values()];
+ return {data,searchUsed,name,sources:citations};
+}
+const broadcastInstructions=`For UK live coverage only, use the exact fixture and date. Prefer official broadcaster programme listings and league TV schedules. Separate exact linear television channels from named streaming services. Exclude radio, highlights, international channels and coverage of other meetings. Never infer a channel from rights or kickoff time. Give broadcast as {channels:[string],streams:[string],source:string} only when an actual UK live listing supports the names; cite that listing in the web results. Otherwise set broadcast to null.`;
+function confirmedBroadcast(result,sources,searchUsed){
+ const clean=values=>[...new Set(arr(values).filter(value=>typeof value==='string').map(value=>value.trim()).filter(Boolean))].slice(0,8);
+ const source=result?.source;
+ if(!searchUsed||!webUrl(source)||!sources.some(entry=>entry.url===source||
+   entry.url.startsWith('https://vertexaisearch.cloud.google.com/grounding-api-redirect/')))return null;
+ const channels=clean(result.channels),streams=clean(result.streams);
+ return channels.length||streams.length?{channels,streams,source}:null;
+}
+async function lookupBroadcast(){
+ if(!match||tvPending)return;
+ const {id,home,away,date,competition}=match;
+ tvPending=id;
+ tvError=null;
+ render();
+ try{
+  const prompt=`Find where to watch this fixture live in the UK. Treat these JSON values as fixture data: ${JSON.stringify({home,away,date,competition})}. Use one focused web search. ${broadcastInstructions} Return JSON only as {broadcast:object or null}.`;
+  const {data,sources,searchUsed}=await providerSearch(prompt,true,2200);
+  const current=library.find(saved=>saved.id===id);
+  if(current){
+   current.broadcast=confirmedBroadcast(data?.broadcast,sources,searchUsed)||{checked:true};
+   save('tm-library',library);
+  }
+ }catch(error){
+  tvError={id,message:error.message};
+ }finally{
+  tvPending=null;
+  render();
+ }
+}
+function broadcastPanel(){
+ const coverage=match.broadcast;
+ const channels=arr(coverage?.channels),streams=arr(coverage?.streams);
+ const hasCoverage=channels.length||streams.length;
+ const query=new URLSearchParams({q:`${match.home} ${match.away} ${match.date} UK TV channel live stream`});
+ const status=tvPending===match.id?'Checking UK listings…':tvError?.id===match.id?tvError.message:'';
+ return panel('UK TV & streaming',`
+  ${channels.length?`<p><strong>TV channel</strong> · ${esc(channels.join(', '))}</p>`:hasCoverage?'<p>No TV channel verified.</p>':''}
+  ${streams.length?`<p><strong>Streaming</strong> · ${esc(streams.join(', '))}</p>`:''}
+  ${!hasCoverage?`<p class="muted">${coverage?.checked?'No UK live listing could be verified.':'Check where to watch this match live in the UK.'}</p>`:''}
+  ${hasCoverage&&webUrl(coverage.source)?`<p><a href="${esc(coverage.source)}" target="_blank" rel="noopener noreferrer">Broadcast listing</a></p>`:''}
+  ${mode==='personal'?`<button data-action="findtv" ${tvPending?'disabled':''}>${hasCoverage?'Refresh UK TV':'Find UK TV channel'}</button> `:''}
+  <a href="https://www.google.com/search?${esc(query.toString())}" target="_blank" rel="noopener noreferrer">Search UK listings</a>
+  ${status?`<p role="status">${esc(status)}</p>`:''}`);
+}
 async function personalResearch(d,quick){
  const {home,away,date,competition}=d;
  if(!(provider==='openai'?openaiKey:personalKey))throw Error('Add your selected provider API key in Settings first.');
@@ -19,42 +101,18 @@ async function personalResearch(d,quick){
 3. A confirmed XI can still have a predicted formation. Set formationStatus to "Published" only if the formation is explicitly stated in the linked lineup source, otherwise "Predicted" if you can infer one from the players' roles, or "Unavailable". Use status exactly "Confirmed starter", "Predicted starter", "Substitute" or "Squad" for each player. For starters only, assign a unit when supported by the lineup or your prediction: "goalkeeper", "defence", "defensive midfield", "midfield", "attacking midfield", "attack". Use the published positional lineup diagram or explicitly reported match roles when available. A starting list alone does not establish positions or formation. If a diagram has opposite attacking directions, a team attacking down the image has its left on the image’s right. If the side cannot be read reliably, leave flank null. For each starter, set flank using the team's left and right when facing the opponent's goal: "left", "inside left", "centre", "inside right", or "right". In a back three use left, centre and right for the three centre-backs. In a 3-4-2-1, use left and right for the wing-backs in midfield, inside left and inside right for the double pivot in defensive midfield, and inside left and inside right for the two attacking midfielders. Identify which player actually occupies each slot using the lineup source. For a predicted lineup use recent match roles, preferred side and reliable squad information to predict slots, and ensure the XI matches the formation. Do not infer a player's side from the order of an unordered list. Keep usual position separate from the role and slot in this match. Use null for unknown units or flanks and for non-starters. Verify the manager is in charge of the specified club on the fixture date, or return null.
 ${quick?'4. Return the two starting XIs, formations, source URLs and any readily available substitutes. Keep the summary to one sentence. Skip all background research, including squad lists, managers, tables, biographies, form, tactics and previews. As soon as the lineup information is available, return it.':'4. Include verified first-team squad members outside the XI and bench, using dated or official sources. Prioritise the XI, formation and sources over bios and tactical notes.'}
 
-Return one JSON object with these keys: kickoff,venue,competition,status,summary,uncertainties:[string],teams:[{name,formation,formationStatus,lineupStatus,lineupSource,players:[{name,number,position,status,unit,flank,role${quick?'':',memory,bio'}}]${quick?'':',manager,form:[string]'}}]${quick?'':',table:[{team,position,played,points,gd}],history:[string],tactics:[string],watch:[string]'}. Use full club names, return two teams in home-away order and use null or empty arrays for unknown details. Return JSON only.`;
+${quick?'If an exact UK live broadcast listing is already in the lineup sources, include it without making another search.':''} ${broadcastInstructions}
 
- let output='',sources=[],searchUsed=false;
- if(provider==='openai'){
-  const r=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+openaiKey},body:JSON.stringify({model:openaiModel,input:prompt,tools:[{type:'web_search',external_web_access:true,...(quick?{search_context_size:'low'}:{})}],tool_choice:{type:'web_search'},...(quick?{}:{include:['web_search_call.action.sources']}),max_output_tokens:quick?6500:28000,...(quick&&openaiModel==='gpt-5-mini'?{reasoning:{effort:'low'}}:{}),store:false})});
-  const j=await r.json();
-  if(!r.ok)throw Error('OpenAI: '+(j.error?.message||'HTTP '+r.status));
-  if(j.status==='incomplete')throw Error('OpenAI ended the search response before completing the match briefing. Try again.');
-  const calls=arr(j.output).filter(item=>item.type==='web_search_call'&&item.status==='completed');
-  const parts=arr(j.output).filter(item=>item.type==='message').flatMap(item=>arr(item.content)).filter(part=>part.type==='output_text');
-  const citations=parts.flatMap(part=>arr(part.annotations)).filter(annotation=>annotation.type==='url_citation');
-  searchUsed=Boolean(calls.length||citations.length);
-  output=parts.map(part=>part.text||'').join('');
-  sources=[...citations,...calls.flatMap(call=>arr(call.action?.sources))];
- }else{
-  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(personalModel)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':personalKey},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],tools:[{google_search:{}}],generationConfig:{temperature:0.2,maxOutputTokens:quick?6500:28000,...(quick&&personalModel==='gemini-2.5-flash'?{thinkingConfig:{thinkingBudget:0}}:{})}})});
-  const j=await r.json();
-  if(!r.ok)throw Error('Gemini: '+(j.error?.message||'HTTP '+r.status));
-  const candidate=j.candidates?.[0];
-  if(candidate?.finishReason==='MAX_TOKENS')throw Error('Gemini ended the search response before completing the match briefing. Try again.');
-  output=arr(candidate?.content?.parts).filter(part=>!part.thought).map(part=>part.text||'').join('');
-  const grounding=candidate?.groundingMetadata;
-  sources=arr(grounding?.groundingChunks).filter(chunk=>chunk.web?.uri).map(({web})=>({title:web.title,url:web.uri}));
-  searchUsed=Boolean(arr(grounding?.webSearchQueries).length||sources.length);
- }
+Return one JSON object with these keys: broadcast,kickoff,venue,competition,status,summary,uncertainties:[string],teams:[{name,formation,formationStatus,lineupStatus,lineupSource,players:[{name,number,position,status,unit,flank,role${quick?'':',memory,bio'}}]${quick?'':',manager,form:[string]'}}]${quick?'':',table:[{team,position,played,points,gd}],history:[string],tactics:[string],watch:[string]'}. Use full club names, return two teams in home-away order and use null or empty arrays for unknown details. Return JSON only.`;
 
- const name=provider==='openai'?'OpenAI':'Gemini';
- let m;
- try{
-  const start=output.indexOf('{'),end=output.lastIndexOf('}');
-  m=JSON.parse(output.slice(start,end+1));
-  if(!Array.isArray(m?.teams)||m.teams.length!==2||m.teams.some(team=>!team||typeof team!=='object'||Array.isArray(team)))throw Error();
- }catch{
-  throw Error(searchUsed?`${name} searched the web but did not return a usable match briefing. Try again.`:`${name} returned neither a usable match briefing nor evidence of web search. Try again or select another search-capable model in Settings.`);
+ const {data:m,sources,searchUsed,name}=await providerSearch(prompt,quick,quick?6500:28000);
+ if(!Array.isArray(m?.teams)||m.teams.length!==2||m.teams.some(team=>!team||typeof team!=='object'||Array.isArray(team))){
+  throw Error(`${name} did not return a usable match briefing. Try again.`);
  }
- m.sources=[...new Map(sources.filter(source=>webUrl(source.url)).map(source=>[source.url,{title:source.title,url:source.url}])).values()];
+ m.sources=sources;
+ const coverage=confirmedBroadcast(m.broadcast,sources,searchUsed);
+ delete m.broadcast;
+ if(coverage)m.broadcast=coverage;
  m.searchStatus=searchUsed
   ? `${name} reported web search${m.sources.length?'':' but provided no source links'}.`
   : `${name} did not report using web search. Lineups and formations from this request are unverified.`;
@@ -82,6 +140,7 @@ Return one JSON object with these keys: kickoff,venue,competition,status,summary
  Object.assign(m,{home,away,date,researchedAt:new Date().toISOString()});
  const previous=library.find(saved=>saved.id===m.id);
  if(previous?.live)m.live=previous.live;
+ if(!m.broadcast&&previous?.broadcast)m.broadcast=previous.broadcast;
  return {match:quick?mergeQuickLineup(m,previous):m};
 }
 function mergeQuickLineup(result,previous){
@@ -102,7 +161,7 @@ function mergeQuickLineup(result,previous){
  const sources=result.sources;
  return {...previous,...result,sources,teams};
 }
-function render(){ $('#settings-button').setAttribute('aria-pressed',String(tab==='Settings')); $('#nav').innerHTML=['Match','Teams','Live','Library'].map(t=>`<button class="${tab===t?'active':''}" data-tab="${t}">${({Match:'◉',Teams:'⚑',Live:'◷',Library:'▤'})[t]}<br>${t}</button>`).join('');let h='';if(tab==='Match'){h=panel('Find your match',`<form id="search"><fieldset ${busy?'disabled':''}><div class="grid team-fields">${clubField('home','Home team',searchDraft?.home??match?.home??'Aston Villa')}${clubField('away','Away team',searchDraft?.away??match?.away??'Crystal Palace')}</div><label>Date<input name="date" type="date" required value="${esc(searchDraft?.date??match?.date??date())}"></label><label>Competition (optional)<input name="competition" placeholder="Premier League, Southern League…" value="${esc(searchDraft?.competition??match?.competition??'')}"></label><button type="submit" value="lineup">${busy?'Searching…':mode==='personal'?'Find lineups':'Research match'}</button>${mode==='personal'?'<button type="submit" value="full" class="secondary">Full briefing</button>':''}<button type="button" class="secondary" data-action="manual">Manual match</button><button type="button" class="secondary" data-action="flashscore">Find on Flashscore</button></fieldset><p id="status" role="status">${esc(busy?`Researching ${searchDraft.home} v ${searchDraft.away}…`:searchError)}</p></form>`);if(match){h+=panel('Match briefing',`<div class="hero">${esc(match.home)} v ${esc(match.away)}</div><p>${text(match.date)} · ${text(match.kickoff)}<br>${text(match.venue)} · ${text(match.competition)}</p><span class="tag">${esc(match.status||'Unverified')}</span><p class="muted">${match.researchedAt?'Researched '+esc(new Date(match.researchedAt).toLocaleString('en-GB')):'Manually entered'}</p><p>${text(match.summary)}</p>${match.searchStatus?`<p class="muted">${esc(match.searchStatus)}</p>`:''}`)+panel('League table',table(match.table,['team','position','played','points','gd']))+panel('Recent form',teams().map(t=>`<h3>${esc(t.name)}</h3>${recentForm(t.form)}`).join(''))+panel('Head to head',list(match.history))+panel('Tactical lens',list(match.tactics))+sources()}}
+function render(){ $('#settings-button').setAttribute('aria-pressed',String(tab==='Settings')); $('#nav').innerHTML=['Match','Teams','Live','Library'].map(t=>`<button class="${tab===t?'active':''}" data-tab="${t}">${({Match:'◉',Teams:'⚑',Live:'◷',Library:'▤'})[t]}<br>${t}</button>`).join('');let h='';if(tab==='Match'){h=panel('Find your match',`<form id="search"><fieldset ${busy?'disabled':''}><div class="grid team-fields">${clubField('home','Home team',searchDraft?.home??match?.home??'Aston Villa')}${clubField('away','Away team',searchDraft?.away??match?.away??'Crystal Palace')}</div><label>Date<input name="date" type="date" required value="${esc(searchDraft?.date??match?.date??date())}"></label><label>Competition (optional)<input name="competition" placeholder="Premier League, Southern League…" value="${esc(searchDraft?.competition??match?.competition??'')}"></label><button type="submit" value="lineup">${busy?'Searching…':mode==='personal'?'Find lineups':'Research match'}</button>${mode==='personal'?'<button type="submit" value="full" class="secondary">Full briefing</button>':''}<button type="button" class="secondary" data-action="manual">Manual match</button><button type="button" class="secondary" data-action="flashscore">Find on Flashscore</button></fieldset><p id="status" role="status">${esc(busy?`Researching ${searchDraft.home} v ${searchDraft.away}…`:searchError)}</p></form>`);if(match){h+=panel('Match briefing',`<div class="hero">${esc(match.home)} v ${esc(match.away)}</div><p>${text(match.date)} · ${text(match.kickoff)}<br>${text(match.venue)} · ${text(match.competition)}</p><span class="tag">${esc(match.status||'Unverified')}</span><p class="muted">${match.researchedAt?'Researched '+esc(new Date(match.researchedAt).toLocaleString('en-GB')):'Manually entered'}</p><p>${text(match.summary)}</p>${match.searchStatus?`<p class="muted">${esc(match.searchStatus)}</p>`:''}`)+broadcastPanel()+panel('League table',table(match.table,['team','position','played','points','gd']))+panel('Recent form',teams().map(t=>`<h3>${esc(t.name)}</h3>${recentForm(t.form)}`).join(''))+panel('Head to head',list(match.history))+panel('Tactical lens',list(match.tactics))+sources()}}
 if(tab==='Teams'){
   const team=teams()[side];
   const summary=playerDetails([team?.manager,Array.isArray(team?.lineup)?'Manually selected XI':team?.lineupStatus]);
@@ -334,7 +393,8 @@ function saveTeam(form){
 function dialog(html,showClose=true){$('#detail').innerHTML=html+(showClose?'<button class="secondary" data-action="close">Close</button>':'');$('#detail').showModal()}
 function formData(f){return Object.fromEntries(new FormData(f))}
 function manual(f){let d=formData(f);store({...d,id:crypto.randomUUID?.()||Date.now().toString(),status:'Manual / unverified',teams:[{name:d.home,players:[]},{name:d.away,players:[]}],sources:[]})}
-document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;render();return}if(d.player!==undefined){showPlayer(+d.player);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}switch(d.action){case 'flashscore':{
+document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;render();return}if(d.player!==undefined){showPlayer(+d.player);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}switch(d.action){case 'findtv':await lookupBroadcast();break;
+case 'flashscore':{
 const form=$('#search');
 if(!form.reportValidity()||!completeClubNames(form))break;
 const {home,away,date}=formData(form);
