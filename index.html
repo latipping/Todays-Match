@@ -26,4 +26,9 @@ dialog{max-height:85vh;max-height:85dvh;overflow:auto;overflow-wrap:anywhere}
 .edit-player summary{min-height:32px;cursor:pointer;font-weight:700}
 .edit-player label{display:block}
 @media (max-width:480px){.team-fields{grid-template-columns:minmax(0,1fr);gap:0}section{padding:12px}.player{gap:8px}.player button{padding:10px 8px}}
+.recent-form{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:6px 0 12px}
+.recent-form li{min-width:28px;max-width:100%;padding:4px 7px;border-radius:6px;background:#e9eee7;text-align:center;font-size:14px;font-weight:700}
+.recent-form abbr{text-decoration:none}
+.recent-form .win{background:#dceadc;color:#1e5436}
+.recent-form .loss{background:#f7e0dd;color:#812d28}
 </style><header><h1>Today's Match</h1><button type="button" id="settings-button" data-tab="Settings" aria-pressed="false">⚙ Settings</button></header><main id="main"></main><nav id="nav"></nav><dialog id="detail"></dialog><script src="clubs.js"></script><script src="app.js"></script></html>
