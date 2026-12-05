@@ -165,7 +165,7 @@ function render(){ $('#settings-button').setAttribute('aria-pressed',String(tab=
 if(tab==='Teams'){
   const team=teams()[side];
   const summary=playerDetails([managerName(team?.manager),Array.isArray(team?.lineup)?'Manually selected XI':team?.lineupStatus]);
-  h=match?sidePicker()+panel(esc(team?.name||'Team'),`${summary?`<p>${summary}</p>`:''}${formationSummary(team)}${pitch()}${players().length?'<button data-action="editlineup">Edit starting XI</button>':'<button data-action="editplayers">Enter players</button>'}<button type="button" class="secondary" data-action="importlineup">Import lineup screenshot</button><h3>First-team squad (${players().length})</h3>${players().map(squadPlayer).join('')||'<p>No players entered yet.</p>'}`):empty();
+  h=match?sidePicker()+panel(esc(team?.name||'Team'),`${summary?`<p>${summary}</p>`:''}${match.status==='Manual / unverified'&&!players().length?'<p class="muted">Manual match saved. Enter players or import a lineup screenshot.</p>':''}${formationSummary(team)}${pitch()}${players().length?'<button data-action="editlineup">Edit starting XI</button>':'<button data-action="editplayers">Enter players</button>'}<button type="button" class="secondary" data-action="importlineup">Import lineup screenshot</button><h3>First-team squad (${players().length})</h3>${players().map(squadPlayer).join('')||'<p>No players entered yet.</p>'}`):empty();
 }
 if(tab==='Live')h=match?panel('In the stands',`<div class="hero">${esc(match.home)} ${esc(match.live?.home??'–')} : ${esc(match.live?.away??'–')} ${esc(match.away)}</div><p class="muted">Manual matchday record — not a live data feed.</p><form id="live"><div class="grid"><label>Home goals<input name="home" type="number" min="0" value="${esc(match.live?.home??0)}"></label><label>Away goals<input name="away" type="number" min="0" value="${esc(match.live?.away??0)}"></label></div><label>Notes / substitutions<textarea name="notes" rows="5">${esc(match.live?.notes||'')}</textarea></label><button>Save score & notes</button></form>`)+panel('What to watch',list(match.watch||match.tactics))+sidePicker()+panel('Quick shirt-number reference',players().filter(p=>p.number!=null).sort((a,b)=>Number(a.number)-Number(b.number)).map(p=>`<div class="player"><div class="number">${esc(p.number)}</div>${esc(p.name)}</div>`).join('')||'No verified numbers.'):empty();
 if(tab==='Library')h=panel('Saved matches',library.map((m,i)=>`<div class="player"><div style="flex:1"><b>${esc(m.home)} v ${esc(m.away)}</b><br><small>${esc(m.date)}</small></div><button data-open="${i}" ${busy?'disabled':''}>Open</button><button class="secondary" data-delete="${i}">×</button></div>`).join('')||'No saved matches.')+panel('Backup',`<button data-action="export">Export JSON</button><label>Import backup<input id="import" type="file" accept="application/json"></label>`);
@@ -396,7 +396,27 @@ function saveTeam(form){
 }
 function dialog(html,showClose=true){$('#detail').innerHTML=html+(showClose?'<button class="secondary" data-action="close">Close</button>':'');$('#detail').showModal()}
 function formData(f){return Object.fromEntries(new FormData(f))}
-function manual(f){let d=formData(f);store({...d,id:crypto.randomUUID?.()||Date.now().toString(),status:'Manual / unverified',teams:[{name:d.home,players:[]},{name:d.away,players:[]}],sources:[]})}
+function openManualMatch(form){
+  if(!form.reportValidity()||!completeClubNames(form))return;
+  const fixture=formData(form);
+  const sameValue=(a,b)=>String(a??'').trim().toLowerCase()===String(b??'').trim().toLowerCase();
+  const saved=library.find(item=>['home','away','date','competition'].every(field=>sameValue(item[field],fixture[field])));
+  tab='Teams';
+  side=0;
+  store(saved??{
+    ...fixture,
+    id:crypto.randomUUID?.()||Date.now().toString(),
+    status:'Manual / unverified',
+    teams:[{name:fixture.home,players:[]},{name:fixture.away,players:[]}],
+    sources:[]
+  });
+  window.scrollTo(0,0);
+  const heading=$('#main h2');
+  if(heading){
+    heading.tabIndex=-1;
+    heading.focus({preventScroll:true});
+  }
+}
 document.addEventListener('click',async e=>{let choice=e.target.closest('[data-club-choice]');if(choice){const field=choice.closest('.club-field');const input=field.querySelector('input');input.value=choice.dataset.clubChoice;input.focus();choice.parentElement.hidden=true;return}let b=e.target.closest('[data-tab],[data-side],[data-player],[data-action],[data-open],[data-delete]');if(!b)return;let d=b.dataset;if(d.tab){tab=d.tab;render();return}if(d.side!==undefined){side=+d.side;render();return}if(d.player!==undefined){showPlayer(+d.player);return}if(d.open!==undefined){searchDraft=null;searchError='';match=library[+d.open];side=0;tab='Match';render();return}if(d.delete!==undefined){if(confirm('Remove saved match?')){let m=library.splice(+d.delete,1)[0];if(match?.id===m.id)match=library[0]||null;save('tm-library',library);render()}return}switch(d.action){case 'findtv':await lookupBroadcast();break;
 case 'flashscore':{
 const form=$('#search');
@@ -405,7 +425,7 @@ const {home,away,date}=formData(form);
 const query=new URLSearchParams({q:`site:flashscore.com/match/football "${home}" "${away}" ${date} lineups`});
 window.open('https://www.google.com/search?'+query,'_blank','noopener,noreferrer');
 break}
-case 'manual':if($('#search').reportValidity()&&completeClubNames($('#search')))manual($('#search'));break;case 'close':$('#detail').close();break;case 'forgetkey':if(provider==='openai'){openaiKey='';localStorage.removeItem('tm-openai-key')}else{personalKey='';localStorage.removeItem('tm-personal-key')};render();break;case 'logout':session='';save('tm-session','');render();break;case 'importlineup':dialog(screenshotDialog(teams()[side]));break;
+case 'manual':openManualMatch($('#search'));break;case 'close':$('#detail').close();break;case 'forgetkey':if(provider==='openai'){openaiKey='';localStorage.removeItem('tm-openai-key')}else{personalKey='';localStorage.removeItem('tm-personal-key')};render();break;case 'logout':session='';save('tm-session','');render();break;case 'importlineup':dialog(screenshotDialog(teams()[side]));break;
 case 'editlineup':dialog(lineupEditor(teams()[side]),false);updateLineupPicker($('#editlineup'));break;
 case 'editplayers':dialog(`<h2>Edit ${esc(teams()[side].name)}</h2><form id="editplayers"><div id="player-fields">${players().map(playerFields).join('')}</div><button type="button" class="secondary" data-action="addplayer">Add player</button><button>Save team</button></form>`);break;
 case 'addplayer':$('#player-fields').insertAdjacentHTML('beforeend',playerFields());$('#player-fields').lastElementChild.querySelector('input').focus();break;
